@@ -1,0 +1,820 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ESP32 Climate Dashboard</title>
+<link href="https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Orbitron:wght@400;700;900&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #050a0f;
+    --panel: #0a1520;
+    --border: #0d3d5c;
+    --accent: #00d4ff;
+    --accent2: #00ff88;
+    --red: #ff2244;
+    --red-glow: rgba(255,34,68,0.6);
+    --text: #c8e8f0;
+    --dim: #4a7a8a;
+    --temp-color: #ff7b00;
+    --hum-color: #00bfff;
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Share Tech Mono', monospace;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* Scanlines overlay */
+  body::before {
+    content: '';
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgba(0,0,0,0.08) 2px,
+      rgba(0,0,0,0.08) 4px
+    );
+    pointer-events: none;
+    z-index: 1000;
+  }
+
+  /* Grid background */
+  body::after {
+    content: '';
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background-image:
+      linear-gradient(rgba(0,212,255,0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0,212,255,0.03) 1px, transparent 1px);
+    background-size: 40px 40px;
+    pointer-events: none;
+  }
+
+  header {
+    padding: 24px 40px 16px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: relative;
+  }
+
+  header::after {
+    content: '';
+    position: absolute;
+    bottom: -2px; left: 0; right: 0;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  }
+
+  .logo {
+    font-family: 'Orbitron', monospace;
+    font-weight: 900;
+    font-size: 1.4rem;
+    letter-spacing: 4px;
+    color: var(--accent);
+    text-shadow: 0 0 20px rgba(0,212,255,0.5);
+  }
+
+  .logo span { color: var(--accent2); }
+
+  .status-bar {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    font-size: 0.75rem;
+    color: var(--dim);
+  }
+
+  .conn-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--accent2);
+    box-shadow: 0 0 8px var(--accent2);
+    animation: pulse-dot 2s infinite;
+  }
+
+  @keyframes pulse-dot {
+    0%,100% { opacity:1; }
+    50% { opacity:0.3; }
+  }
+
+  /* ALERT INDICATOR */
+  .alert-ring {
+    width: 18px; height: 18px;
+    border-radius: 50%;
+    background: var(--dim);
+    border: 2px solid #1a3040;
+    transition: background 0.1s, box-shadow 0.1s;
+    flex-shrink: 0;
+  }
+
+  .alert-ring.blink {
+    background: var(--red);
+    box-shadow: 0 0 16px var(--red-glow), 0 0 32px var(--red-glow);
+    border-color: var(--red);
+    animation: blink-anim 0.4s ease-in-out;
+  }
+
+  @keyframes blink-anim {
+    0%   { transform: scale(1);   opacity:1; }
+    30%  { transform: scale(1.5); opacity:1; }
+    60%  { transform: scale(0.9); opacity:0.6; }
+    100% { transform: scale(1);   opacity:1; }
+  }
+
+  /* ---- Main layout ---- */
+  main {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 40px 24px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto auto auto;
+    gap: 24px;
+  }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 28px 32px;
+    position: relative;
+    overflow: hidden;
+    transition: border-color 0.3s;
+  }
+
+  .card::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 2px;
+  }
+
+  .card.temp::before { background: linear-gradient(90deg, transparent, var(--temp-color), transparent); }
+  .card.hum::before  { background: linear-gradient(90deg, transparent, var(--hum-color), transparent); }
+
+  .card-label {
+    font-size: 0.65rem;
+    letter-spacing: 3px;
+    color: var(--dim);
+    text-transform: uppercase;
+    margin-bottom: 8px;
+  }
+
+  .card-value {
+    font-family: 'Orbitron', monospace;
+    font-size: 4rem;
+    font-weight: 900;
+    line-height: 1;
+    transition: color 0.3s;
+  }
+
+  .card.temp .card-value { color: var(--temp-color); text-shadow: 0 0 30px rgba(255,123,0,0.4); }
+  .card.hum  .card-value { color: var(--hum-color);  text-shadow: 0 0 30px rgba(0,191,255,0.4); }
+
+  .card-unit {
+    font-size: 1.2rem;
+    font-family: 'Orbitron', monospace;
+    opacity: 0.7;
+    margin-left: 6px;
+  }
+
+  .card-delta {
+    margin-top: 10px;
+    font-size: 0.8rem;
+    color: var(--dim);
+    min-height: 20px;
+    transition: color 0.3s;
+  }
+
+  .delta-up   { color: #ff4444; }
+  .delta-down { color: var(--accent2); }
+
+  /* Change flash overlay */
+  .flash-overlay {
+    position: absolute;
+    inset: 0;
+    border-radius: 4px;
+    pointer-events: none;
+    opacity: 0;
+  }
+
+  .card.temp .flash-overlay { background: rgba(255,123,0,0.12); }
+  .card.hum  .flash-overlay { background: rgba(0,191,255,0.12); }
+
+  .flash-overlay.active { animation: flash 0.5s ease-out; }
+
+  @keyframes flash {
+    0%   { opacity:1; }
+    100% { opacity:0; }
+  }
+
+  /* Alert banner */
+  .alert-banner {
+    grid-column: 1 / -1;
+    background: rgba(255,34,68,0.08);
+    border: 1px solid rgba(255,34,68,0.4);
+    border-radius: 4px;
+    padding: 14px 24px;
+    font-size: 0.8rem;
+    color: var(--red);
+    letter-spacing: 2px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    opacity: 0;
+    transform: translateY(-8px);
+    transition: opacity 0.3s, transform 0.3s;
+    pointer-events: none;
+  }
+
+  .alert-banner.visible {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
+  .alert-icon { font-size: 1.1rem; }
+
+  /* Chart area */
+  .chart-card {
+    grid-column: 1 / -1;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 24px 28px;
+  }
+
+  .chart-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 20px;
+  }
+
+  .chart-title {
+    font-size: 0.65rem;
+    letter-spacing: 3px;
+    color: var(--dim);
+    text-transform: uppercase;
+  }
+
+  .chart-legend {
+    display: flex;
+    gap: 20px;
+    font-size: 0.7rem;
+  }
+
+  .legend-item { display: flex; align-items: center; gap: 6px; color: var(--dim); }
+  .legend-dot  { width:8px; height:8px; border-radius:50%; }
+
+  canvas#chart { width: 100% !important; height: 180px !important; display: block; }
+
+  /* History log */
+  .log-card {
+    grid-column: 1 / -1;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 24px 28px;
+  }
+
+  .log-title {
+    font-size: 0.65rem;
+    letter-spacing: 3px;
+    color: var(--dim);
+    text-transform: uppercase;
+    margin-bottom: 14px;
+  }
+
+  .log-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 160px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+
+  .log-entry {
+    font-size: 0.72rem;
+    color: var(--dim);
+    display: grid;
+    grid-template-columns: 90px 1fr;
+    gap: 12px;
+    padding: 6px 10px;
+    border-radius: 2px;
+    border-left: 2px solid transparent;
+    animation: slide-in 0.3s ease-out;
+  }
+
+  @keyframes slide-in {
+    from { opacity:0; transform: translateX(-10px); }
+    to   { opacity:1; transform: translateX(0); }
+  }
+
+  .log-entry.change {
+    color: var(--text);
+    border-left-color: var(--red);
+    background: rgba(255,34,68,0.04);
+  }
+
+  .log-time { color: var(--accent); opacity:0.6; }
+
+  /* Connection overlay */
+  #conn-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(5,10,15,0.97);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 500;
+    gap: 20px;
+  }
+
+  .conn-title {
+    font-family: 'Orbitron', monospace;
+    font-size: 1rem;
+    letter-spacing: 4px;
+    color: var(--accent);
+  }
+
+  .conn-sub { font-size: 0.72rem; color: var(--dim); letter-spacing:2px; }
+
+  .conn-input-group {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 10px;
+    width: 320px;
+  }
+
+  .conn-input {
+    background: #0a1520;
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    color: var(--text);
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 0.85rem;
+    padding: 10px 14px;
+    outline: none;
+    width: 100%;
+    transition: border-color 0.2s;
+  }
+
+  .conn-input:focus { border-color: var(--accent); }
+  .conn-input::placeholder { color: var(--dim); }
+
+  .conn-btn {
+    background: var(--accent);
+    color: var(--bg);
+    border: none;
+    border-radius: 3px;
+    padding: 11px;
+    font-family: 'Orbitron', monospace;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 3px;
+    cursor: pointer;
+    transition: box-shadow 0.2s, background 0.2s;
+    margin-top: 4px;
+  }
+
+  .conn-btn:hover { box-shadow: 0 0 20px rgba(0,212,255,0.4); background: #20e0ff; }
+
+  .demo-btn {
+    background: transparent;
+    color: var(--accent2);
+    border: 1px solid var(--accent2);
+    border-radius: 3px;
+    padding: 10px;
+    font-family: 'Share Tech Mono', monospace;
+    font-size: 0.75rem;
+    letter-spacing: 2px;
+    cursor: pointer;
+    transition: box-shadow 0.2s;
+  }
+
+  .demo-btn:hover { box-shadow: 0 0 16px rgba(0,255,136,0.3); }
+
+  .conn-note { font-size: 0.65rem; color: var(--dim); text-align:center; max-width:320px; line-height:1.6; }
+  .conn-err  { font-size: 0.72rem; color: var(--red); min-height:20px; text-align:center; }
+
+  /* Big alert flash full-screen */
+  #global-flash {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 900;
+    opacity: 0;
+    border: 3px solid var(--red);
+    border-radius: 0;
+  }
+
+  #global-flash.active {
+    animation: global-blink 0.6s ease-out;
+  }
+
+  @keyframes global-blink {
+    0%   { opacity:0.6; box-shadow: inset 0 0 40px rgba(255,34,68,0.3); }
+    100% { opacity:0; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Connection overlay -->
+<div id="conn-overlay">
+  <div class="conn-title">ESP32 CLIMATE DASHBOARD</div>
+  <div class="conn-sub">CONNECT TO YOUR DEVICE</div>
+
+  <div class="conn-input-group">
+    <input class="conn-input" id="ws-url" type="text"
+      placeholder="ws://192.168.x.x:81" value="ws://192.168.1.100:81">
+    <button class="conn-btn" onclick="connectWS()">▶ CONNECT</button>
+    <button class="demo-btn" onclick="startDemo()">◈ RUN DEMO MODE</button>
+  </div>
+
+  <div class="conn-err" id="conn-err"></div>
+
+  <div class="conn-note">
+    Enter your ESP32 WebSocket server address above.<br>
+    Or run Demo Mode to preview the dashboard.
+  </div>
+</div>
+
+<!-- Global border flash on change -->
+<div id="global-flash"></div>
+
+<!-- Header -->
+<header>
+  <div class="logo">ESP<span>32</span> // CLIMATE</div>
+  <div class="status-bar">
+    <div class="alert-ring" id="alert-ring"></div>
+    <span id="status-text">STANDBY</span>
+    <div class="conn-dot"></div>
+    <span id="clock">--:--:--</span>
+  </div>
+</header>
+
+<!-- Main dashboard -->
+<main>
+
+  <!-- Alert banner -->
+  <div class="alert-banner" id="alert-banner">
+    <span class="alert-icon">⚠</span>
+    <span id="alert-msg">SENSOR VALUE CHANGED</span>
+  </div>
+
+  <!-- Temperature card -->
+  <div class="card temp" id="temp-card">
+    <div class="flash-overlay" id="temp-flash"></div>
+    <div class="card-label">◈ TEMPERATURE</div>
+    <div class="card-value" id="temp-val">--<span class="card-unit">°C</span></div>
+    <div class="card-delta" id="temp-delta">awaiting data...</div>
+  </div>
+
+  <!-- Humidity card -->
+  <div class="card hum" id="hum-card">
+    <div class="flash-overlay" id="hum-flash"></div>
+    <div class="card-label">◈ HUMIDITY</div>
+    <div class="card-value" id="hum-val">--<span class="card-unit">%</span></div>
+    <div class="card-delta" id="hum-delta">awaiting data...</div>
+  </div>
+
+  <!-- Chart -->
+  <div class="chart-card">
+    <div class="chart-header">
+      <div class="chart-title">◈ LIVE HISTORY — LAST 30 READINGS</div>
+      <div class="chart-legend">
+        <div class="legend-item"><div class="legend-dot" style="background:var(--temp-color)"></div>TEMP °C</div>
+        <div class="legend-item"><div class="legend-dot" style="background:var(--hum-color)"></div>HUM %</div>
+      </div>
+    </div>
+    <canvas id="chart"></canvas>
+  </div>
+
+  <!-- Log -->
+  <div class="log-card">
+    <div class="log-title">◈ EVENT LOG</div>
+    <div class="log-list" id="log-list">
+      <div class="log-entry"><span class="log-time">--:--:--</span><span>Dashboard initialized. Waiting for data...</span></div>
+    </div>
+  </div>
+
+</main>
+
+<script>
+// ───────── State ─────────
+let prevTemp = null, prevHum = null;
+let ws = null, demoTimer = null;
+let history = { temps: [], hums: [], labels: [] };
+const MAX_HISTORY = 30;
+
+// ───────── Clock ─────────
+function tick() {
+  document.getElementById('clock').textContent =
+    new Date().toLocaleTimeString('en-GB');
+}
+setInterval(tick, 1000); tick();
+
+// ───────── Update dashboard ─────────
+function updateDashboard(temp, hum) {
+  const now = new Date().toLocaleTimeString('en-GB');
+  const tempNum = parseFloat(temp.toFixed(1));
+  const humNum  = parseFloat(hum.toFixed(1));
+
+  let changed = false;
+  let changeMsg = '';
+
+  // Detect changes
+  const tempChanged = prevTemp !== null && Math.abs(tempNum - prevTemp) >= 0.1;
+  const humChanged  = prevHum  !== null && Math.abs(humNum  - prevHum)  >= 0.1;
+
+  // Temperature
+  const tEl    = document.getElementById('temp-val');
+  const tDelta = document.getElementById('temp-delta');
+  tEl.innerHTML = tempNum.toFixed(1) + '<span class="card-unit">°C</span>';
+
+  if (prevTemp !== null) {
+    const diff = (tempNum - prevTemp).toFixed(1);
+    if (tempChanged) {
+      const dir = diff > 0 ? '▲' : '▼';
+      tDelta.textContent = `${dir} ${Math.abs(diff)}°C from last reading`;
+      tDelta.className = 'card-delta ' + (diff > 0 ? 'delta-up' : 'delta-down');
+      flashCard('temp');
+      changed = true;
+      changeMsg += `TEMP ${diff > 0 ? '+' : ''}${diff}°C  `;
+    }
+  } else {
+    tDelta.textContent = 'first reading received';
+    tDelta.className = 'card-delta';
+  }
+
+  // Humidity
+  const hEl    = document.getElementById('hum-val');
+  const hDelta = document.getElementById('hum-delta');
+  hEl.innerHTML = humNum.toFixed(1) + '<span class="card-unit">%</span>';
+
+  if (prevHum !== null) {
+    const diff = (humNum - prevHum).toFixed(1);
+    if (humChanged) {
+      const dir = diff > 0 ? '▲' : '▼';
+      hDelta.textContent = `${dir} ${Math.abs(diff)}% from last reading`;
+      hDelta.className = 'card-delta ' + (diff > 0 ? 'delta-up' : 'delta-down');
+      flashCard('hum');
+      changed = true;
+      changeMsg += `HUM ${diff > 0 ? '+' : ''}${diff}%`;
+    }
+  } else {
+    hDelta.textContent = 'first reading received';
+    hDelta.className = 'card-delta';
+  }
+
+  // Alert red blink
+  if (changed || prevTemp === null) {
+    triggerAlert(changeMsg || 'NEW DATA RECEIVED');
+  }
+
+  // Log
+  addLog(now, `T: ${tempNum}°C  H: ${humNum}%${changed ? ' ← CHANGE DETECTED' : ''}`, changed);
+
+  // History chart
+  history.labels.push(now.slice(0,8));
+  history.temps.push(tempNum);
+  history.hums.push(humNum);
+  if (history.labels.length > MAX_HISTORY) {
+    history.labels.shift(); history.temps.shift(); history.hums.shift();
+  }
+  drawChart();
+
+  prevTemp = tempNum;
+  prevHum  = humNum;
+  document.getElementById('status-text').textContent = 'LIVE';
+}
+
+// ───────── Red light blink ─────────
+function triggerAlert(msg) {
+  const ring   = document.getElementById('alert-ring');
+  const banner = document.getElementById('alert-banner');
+  const flash  = document.getElementById('global-flash');
+  const msgEl  = document.getElementById('alert-msg');
+
+  msgEl.textContent = msg;
+
+  // Reset and re-trigger
+  ring.classList.remove('blink');
+  banner.classList.remove('visible');
+  flash.classList.remove('active');
+
+  void ring.offsetWidth; // reflow
+
+  ring.classList.add('blink');
+  banner.classList.add('visible');
+  flash.classList.add('active');
+
+  setTimeout(() => { ring.classList.remove('blink'); }, 600);
+  setTimeout(() => { banner.classList.remove('visible'); }, 3000);
+  setTimeout(() => { flash.classList.remove('active'); }, 600);
+}
+
+// ───────── Card flash ─────────
+function flashCard(type) {
+  const el = document.getElementById(type + '-flash');
+  el.classList.remove('active');
+  void el.offsetWidth;
+  el.classList.add('active');
+  setTimeout(() => el.classList.remove('active'), 600);
+}
+
+// ───────── Log ─────────
+function addLog(time, text, isChange) {
+  const list = document.getElementById('log-list');
+  const entry = document.createElement('div');
+  entry.className = 'log-entry' + (isChange ? ' change' : '');
+  entry.innerHTML = `<span class="log-time">${time}</span><span>${text}</span>`;
+  list.prepend(entry);
+  while (list.children.length > 50) list.removeChild(list.lastChild);
+}
+
+// ───────── Canvas chart ─────────
+function drawChart() {
+  const canvas = document.getElementById('chart');
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.offsetWidth;
+  const H = 180;
+  canvas.width  = W * dpr;
+  canvas.height = H * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+
+  const cs = getComputedStyle(document.documentElement);
+  const tempCol = cs.getPropertyValue('--temp-color').trim();
+  const humCol  = cs.getPropertyValue('--hum-color').trim();
+  const dimCol  = cs.getPropertyValue('--border').trim();
+
+  ctx.clearRect(0, 0, W, H);
+
+  if (history.temps.length < 2) return;
+
+  const n = history.temps.length;
+  const pad = { l: 36, r: 16, t: 12, b: 28 };
+  const plotW = W - pad.l - pad.r;
+  const plotH = H - pad.t - pad.b;
+
+  // Grid lines
+  ctx.strokeStyle = dimCol;
+  ctx.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = pad.t + (i / 4) * plotH;
+    ctx.beginPath(); ctx.moveTo(pad.l, y); ctx.lineTo(W - pad.r, y);
+    ctx.stroke();
+  }
+
+  // Draw line helper
+  function drawLine(data, color, yMin, yMax) {
+    const range = yMax - yMin || 1;
+    ctx.beginPath();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 6;
+    data.forEach((v, i) => {
+      const x = pad.l + (i / (n - 1)) * plotW;
+      const y = pad.t + plotH - ((v - yMin) / range) * plotH;
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    // Dots
+    data.forEach((v, i) => {
+      const x = pad.l + (i / (n - 1)) * plotW;
+      const y = pad.t + plotH - ((v - yMin) / range) * plotH;
+      ctx.beginPath();
+      ctx.arc(x, y, i === n - 1 ? 4 : 2.5, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = i === n - 1 ? 10 : 4;
+      ctx.fill();
+      ctx.shadowBlur = 0;
+    });
+  }
+
+  // Temp line
+  const tempMin = Math.min(...history.temps) - 2;
+  const tempMax = Math.max(...history.temps) + 2;
+  drawLine(history.temps, tempCol, tempMin, tempMax);
+
+  // Hum line (scaled 0-100 right side)
+  drawLine(history.hums, humCol, 0, 100);
+
+  // X-axis labels
+  ctx.fillStyle = dimCol;
+  ctx.font = '9px Share Tech Mono';
+  ctx.textAlign = 'center';
+  [0, Math.floor(n/2), n-1].forEach(i => {
+    if (history.labels[i]) {
+      const x = pad.l + (i / (n - 1)) * plotW;
+      ctx.fillText(history.labels[i], x, H - 6);
+    }
+  });
+
+  // Y-axis temp label
+  ctx.fillStyle = tempCol;
+  ctx.textAlign = 'right';
+  ctx.fillText(history.temps[n-1].toFixed(1), pad.l - 4, pad.t + plotH * 0.5);
+
+  // Y-axis hum label
+  ctx.fillStyle = humCol;
+  ctx.textAlign = 'left';
+  ctx.fillText(history.hums[n-1].toFixed(1), W - pad.r + 4, pad.t + plotH * 0.5);
+}
+
+// ───────── WebSocket ─────────
+function connectWS() {
+  const url = document.getElementById('ws-url').value.trim();
+  const errEl = document.getElementById('conn-err');
+
+  if (!url.startsWith('ws://') && !url.startsWith('wss://')) {
+    errEl.textContent = 'URL must start with ws:// or wss://';
+    return;
+  }
+
+  errEl.textContent = 'Connecting...';
+
+  ws = new WebSocket(url);
+
+  ws.onopen = () => {
+    document.getElementById('conn-overlay').style.display = 'none';
+    addLog(new Date().toLocaleTimeString(), 'WebSocket connected to ' + url, false);
+  };
+
+  ws.onmessage = (e) => {
+    try {
+      const d = JSON.parse(e.data);
+      if (typeof d.temperature !== 'undefined' && typeof d.humidity !== 'undefined') {
+        updateDashboard(parseFloat(d.temperature), parseFloat(d.humidity));
+      }
+    } catch {
+      // Try plain "temp,hum" format
+      const parts = e.data.split(',');
+      if (parts.length === 2) {
+        updateDashboard(parseFloat(parts[0]), parseFloat(parts[1]));
+      }
+    }
+  };
+
+  ws.onerror = () => {
+    errEl.textContent = '✗ Connection failed. Check IP and port.';
+    document.getElementById('conn-overlay').style.display = 'flex';
+  };
+
+  ws.onclose = () => {
+    document.getElementById('status-text').textContent = 'DISCONNECTED';
+    addLog(new Date().toLocaleTimeString(), 'WebSocket disconnected.', false);
+  };
+}
+
+// ───────── Demo mode ─────────
+function startDemo() {
+  document.getElementById('conn-overlay').style.display = 'none';
+  addLog(new Date().toLocaleTimeString(), 'DEMO MODE active — simulated DHT22 data', false);
+
+  let t = 27.3, h = 58.5;
+  let tick = 0;
+
+  function sendFake() {
+    // Simulate realistic sensor noise with occasional jumps
+    t += (Math.random() - 0.48) * 0.4;
+    h += (Math.random() - 0.48) * 0.8;
+    if (tick % 8 === 0) { t += (Math.random() - 0.5) * 1.5; }
+    if (tick % 11 === 0) { h += (Math.random() - 0.5) * 3; }
+    t = Math.max(15, Math.min(45, t));
+    h = Math.max(20, Math.min(95, h));
+    tick++;
+    updateDashboard(t, h);
+  }
+
+  sendFake();
+  demoTimer = setInterval(sendFake, 2000);
+}
+
+// Resize chart on window resize
+window.addEventListener('resize', () => {
+  if (history.temps.length > 0) drawChart();
+});
+</script>
+</body>
+</html>
